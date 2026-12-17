@@ -1,0 +1,69 @@
+name: Filter Preferred IPs by Region
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'raw/**/*.csv'
+      - 'raw/**/*.txt'
+      - 'scripts/filter_ips.py'
+      - '.github/workflows/filter.yml'
+  workflow_dispatch:
+    inputs:
+      per_region:
+        description: '每个地区保留的 IP 数量（默认 10，填正整数）'
+        required: false
+        default: '10'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preferred-ips-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  filter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+
+      - name: Filter preferred IPs and generate subscription
+        env:
+          PER_REGION_INPUT: ${{ inputs.per_region || '10' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/filter_ips.py --per-region "$PER_REGION_INPUT" 2>&1 | tee "$RUNNER_TEMP/filter-report.txt" || status=$?
+          {
+            echo '### 优选 IP 筛选报告'
+            echo "状态码: \`$status\`"
+            echo '```json'
+            cat "$RUNNER_TEMP/filter-report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Commit changed subscription
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -- api/preferred.txt
+          if git diff --cached --quiet; then
+            echo '结果无变化，无需提交。'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'auto: filter preferred IPs by region'
+          git push origin "HEAD:$TARGET_BRANCH"
